@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -9,7 +9,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 
-const V = '?v=1';
+const V = '?v=2';
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('touch');
 const $ = (id) => document.getElementById(id);
@@ -61,23 +61,25 @@ function setProg(k, v) {
   $('bar').style.width = (t * 100).toFixed(1) + '%';
   $('pct').textContent = 'يحمّل المشهد… ' + Math.floor(t * 100) + '٪';
 }
-const gltfLoader = new GLTFLoader(); gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+const gltfLoader = new GLTFLoader(); gltfLoader.setDRACOLoader(new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/'));
 const rgbe = new RGBELoader();
 const texLoader = new THREE.TextureLoader();
-let lmDone = 0, envDone = 0;
+let lmDone = 0;
 const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
-const [gltf, walkImg, lmTex, envTex] = await Promise.all([
+const [gltf, walkImg, lmTex, env0] = await Promise.all([
   new Promise((res, rej) => gltfLoader.load(A('office.glb'), res, (e) => e.total && setProg('glb', e.loaded / e.total), rej)),
   loadImg(A('walk.png')),
   Promise.all(LM_NAMES.map(n => new Promise((res, rej) => texLoader.load(A(n + '.webp'), (t) => { setProg('lm', ++lmDone / LM_NAMES.length); res(t); }, undefined, rej)))),
-  Promise.all(probesJ.map(p => new Promise((res, rej) => rgbe.load(A(p.file), (t) => { setProg('env', ++envDone / probesJ.length); res(t); }, undefined, rej)))),
+  new Promise((res, rej) => rgbe.load(A(probesJ[0].file), (t) => { setProg('env', 1); res(t); }, undefined, rej)),
 ]);
 setProg('glb', 1);
 
 // ---------- environment probes (Cycles panoramas at a few spots) ----------
 const pmrem = new THREE.PMREMGenerator(renderer);
-const probes = probesJ.map((p, i) => { envTex[i].mapping = THREE.EquirectangularReflectionMapping; return { p: p.p, map: pmrem.fromEquirectangular(envTex[i]).texture }; });
-envTex.forEach(t => t.dispose());
+const toEnv = (t) => { t.mapping = THREE.EquirectangularReflectionMapping; const m = pmrem.fromEquirectangular(t).texture; t.dispose(); return m; };
+const probes = probesJ.map((p, i) => ({ p: p.p, map: i ? null : toEnv(env0) }));
+// the other reflections arrive while the visitor is already walking (one at a time); until then the first one is used
+const loadProbes = async () => { for (let i = 1; i < probes.length; i++) await new Promise((res) => rgbe.load(A(probesJ[i].file), (t) => { probes[i].map = toEnv(t); res(); }, undefined, res)); };
 let envMap = probes[0].map;
 
 // ---------- materials ----------
@@ -377,7 +379,7 @@ $('pct').textContent = 'جاهز ✓';
 $('hint').innerHTML = isTouch ? 'الدائرة يسار للمشي · اسحب الشاشة للالتفات<br>الأبواب تنفتح لما تقرّب، أو المسها لتفتحها وتسكّرها'
   : 'W A S D أو الأسهم للمشي · الماوس للالتفات · Shift للإسراع<br>الأبواب تنفتح لما تقرّب، أو اضغطها (أو F) لتفتحها وتسكّرها';
 $('help').textContent = isTouch ? 'امشِ من الدائرة · المس الباب لفتحه' : 'اضغط على المشهد ثم W A S D والماوس · اضغط الباب لفتحه';
-$('start').classList.add('ready');
+$('start').classList.add('ready'); loadProbes();
 $('start').onclick = () => {
   started = true; $('loader').classList.add('hide'); $('hud').classList.add('on');
   if (!isTouch) lockPointer();
@@ -386,7 +388,7 @@ $('start').onclick = () => {
 };
 
 // ---------- loop ----------
-const clock = new THREE.Clock(); let bob = 0, lastRoom = '', moving = false, aimT = 0, lastProbe = -1;
+const clock = new THREE.Clock(); let bob = 0, lastRoom = '', moving = false, aimT = 0;
 function tick() {
   const dt = Math.min(clock.getDelta(), 0.05);
   moving = false;
@@ -416,7 +418,7 @@ function tick() {
     const rn = nearestPlace(player.x, player.y); if (rn !== lastRoom) { $('roomName').textContent = rn; lastRoom = rn; }
     // nearest reflection probe
     let bi = 0, bd = 1e9; probes.forEach((p, i) => { const d = (p.p[0] - player.x) ** 2 + (p.p[1] - player.y) ** 2; if (d < bd) { bd = d; bi = i; } });
-    if (bi !== lastProbe) { setEnv(probes[bi].map); lastProbe = bi; }
+    setEnv(probes[bi].map || probes[0].map);
   }
   updateDoors(dt);
   camera.position.copy(B(player.x, player.y, EYE + Math.sin(bob) * 0.01));
