@@ -9,7 +9,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 
-const V = '?v=2';
+const V = '?v=3';
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('touch');
 const $ = (id) => document.getElementById(id);
@@ -51,7 +51,7 @@ composer.addPass(smaa);
 
 // ---------- loading ----------
 const A = (f) => 'assets/' + f + V;
-const [lmMeta, doorsJ, walkJ, probesJ] = await Promise.all(['lm.json', 'doors.json', 'walk.json', 'probes.json'].map(f => fetch(A(f)).then(r => r.json())));
+const [lmMeta, doorsJ, walkJ, probesJ, parts] = await Promise.all(['lm.json', 'doors.json', 'walk.json', 'probes.json', 'parts.json'].map(f => fetch(A(f)).then(r => r.json())));
 const LM_NAMES = Object.keys(lmMeta).sort();
 const weights = { glb: 0.62, lm: 0.28, env: 0.1 };
 const prog = { glb: 0, lm: 0, env: 0 };
@@ -64,12 +64,47 @@ function setProg(k, v) {
 const gltfLoader = new GLTFLoader(); gltfLoader.setDRACOLoader(new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/'));
 const rgbe = new RGBELoader();
 const texLoader = new THREE.TextureLoader();
-let lmDone = 0;
 const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+// A single connection gets slow after ~10 MB, so on GitHub Pages the heavy files (model in 4 MB parts, lightmaps) are pulled from several
+// mirrors of the same repository at once: every mirror takes the next file from one queue, and leftovers are fetched twice (first one wins).
+const REV = '@@REV@@';
+const MIRRORS = location.hostname.endsWith('.github.io') && !REV.startsWith('@')
+  ? ['assets/', ...['cdn', 'fastly', 'gcore'].map(h => `https://${h}.jsdelivr.net/gh/oooooooot1/arbaeen-offices-tour@${REV}/assets/`)] : ['assets/'];
+function fetchAll(files, onBytes) {
+  const got = {}, busy = {}, fails = {};
+  return new Promise((resolve, reject) => {
+    const next = (host) => files.find(f => !got[f] && !busy[f]) || (MIRRORS.length > 1 && files.filter(f => !got[f] && busy[f].size < 2 && !busy[f].has(host))[0]);
+    async function worker(host) {
+      let bad = 0;
+      for (;;) {
+        const f = next(host); if (!f) return;
+        (busy[f] = busy[f] || new Map()); const ac = new AbortController(); busy[f].set(host, ac);
+        let timer, n = 0; const alive = () => { clearTimeout(timer); timer = setTimeout(() => ac.abort(), 9000); };
+        try {
+          alive(); const r = await fetch(host + f + (host === 'assets/' ? V : ''), { signal: ac.signal }); if (!r.ok) throw new Error(f + ' ' + r.status);
+          const rd = r.body.getReader(), ch = [];
+          for (;;) { const x = await rd.read(); if (x.done) break; alive(); ch.push(x.value); n += x.value.length; onBytes(f, n); }
+          if (!got[f]) { got[f] = new Blob(ch); busy[f].forEach((c, h) => h !== host && c.abort()); if (files.every(q => got[q])) resolve(got); }
+          bad = 0;
+        } catch (e) { if (!got[f]) { fails[f] = (fails[f] || 0) + 1; if (fails[f] > 12) return reject(e); if (++bad > 2 && host !== 'assets/') return; await new Promise(r => setTimeout(r, 400)); } }
+        finally { clearTimeout(timer); busy[f].delete(host); if (!busy[f].size) delete busy[f]; }
+      }
+    }
+    for (const h of MIRRORS) for (let k = 0; k < (MIRRORS.length > 1 ? 2 : 6); k++) worker(h);
+  });
+}
+const size = Object.fromEntries(parts), seen = {}, LMF = LM_NAMES.map(n => n + '.webp');
+const totalGlb = parts.reduce((a, p) => a + p[1], 0);
+const onBytes = (f, n) => {
+  seen[f] = Math.max(seen[f] || 0, n);
+  setProg('glb', parts.reduce((a, p) => a + Math.min(seen[p[0]] || 0, p[1]), 0) / totalGlb);
+  setProg('lm', LMF.reduce((a, q) => a + Math.min((seen[q] || 0) / 570000, 1), 0) / LMF.length);
+};
+const filesP = fetchAll([...LMF, ...parts.map(p => p[0])], onBytes);
 const [gltf, walkImg, lmTex, env0] = await Promise.all([
-  new Promise((res, rej) => gltfLoader.load(A('office.glb'), res, (e) => e.total && setProg('glb', e.loaded / e.total), rej)),
+  filesP.then(async (g) => gltfLoader.parseAsync(await new Blob(parts.map(p => g[p[0]])).arrayBuffer(), '')),
   loadImg(A('walk.png')),
-  Promise.all(LM_NAMES.map(n => new Promise((res, rej) => texLoader.load(A(n + '.webp'), (t) => { setProg('lm', ++lmDone / LM_NAMES.length); res(t); }, undefined, rej)))),
+  filesP.then((g) => Promise.all(LMF.map((f) => { const u = URL.createObjectURL(g[f]); return texLoader.loadAsync(u).finally(() => URL.revokeObjectURL(u)); }))),
   new Promise((res, rej) => rgbe.load(A(probesJ[0].file), (t) => { setProg('env', 1); res(t); }, undefined, rej)),
 ]);
 setProg('glb', 1);
