@@ -7,7 +7,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
-const V = '?v=10';
+const V = '?v=11';
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('touch');
 const $ = (id) => document.getElementById(id);
@@ -61,7 +61,7 @@ const texLoader = new THREE.TextureLoader();
 const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
 // A single connection gets slow after ~10 MB, so on GitHub Pages the heavy files (model in 4 MB parts, lightmaps) are pulled from several
 // mirrors of the same repository at once: every mirror takes the next file from one queue, and leftovers are fetched twice (first one wins).
-const REV = 'e44c583b7b0ad7e016656a027f0c1d5d3cdbd6a1';
+const REV = '@local';
 const MIRRORS = location.hostname.endsWith('.github.io') && !REV.startsWith('@')
   ? ['assets/', ...['cdn', 'fastly', 'gcore'].map(h => `https://${h}.jsdelivr.net/gh/oooooooot1/arbaeen-offices-tour@${REV}/assets/`)] : ['assets/'];
 function fetchAll(files, onBytes) {
@@ -233,7 +233,7 @@ function sizeMirror() { const k = isTouch ? .35 : .6; rRT.setSize(Math.round(inn
 
 // sky seen through the windows
 const skyCfg = await fetch(A('sky.json')).then(r => r.json()).catch(() => ({ rot: 0, gain: 1.0 }));
-texLoader.load(A('sky.webp'), (skyTex) => {
+const skyIn = (skyTex) => {
   skyTex.colorSpace = THREE.NoColorSpace; skyTex.generateMipmaps = false; skyTex.minFilter = THREE.LinearFilter; skyTex.wrapS = THREE.RepeatWrapping;
   const sky = new THREE.Mesh(new THREE.SphereGeometry(150, 48, 24), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false,
@@ -249,7 +249,9 @@ texLoader.load(A('sky.webp'), (skyTex) => {
       }`
   }));
   sky.position.copy(B(7, -17, 1.5)); sky.renderOrder = -1; scene.add(sky);
-});
+};
+scene.background = new THREE.Color(.5, .62, .74);   // daylight until the view itself has arrived
+(function loadSky(n) { texLoader.load(A('sky.webp') + (n ? '&t=' + n : ''), skyIn, undefined, () => { if (n < 8) setTimeout(() => loadSky(n + 1), 800 * (n + 1)); }); })(0);
 
 function setEnv(map) {
   if (map === envMap) return; envMap = map;
@@ -305,6 +307,8 @@ function blockedPx(x, y) {
 // ---------- doors ----------
 const OPEN = 95 * Math.PI / 180;
 const doors = doorsJ.map((d) => {
+  // the meeting room door always opens into the corridor: its swing would meet the chairs inside
+  if (Math.hypot(d.center[0] - 10.7, d.center[1] + 29.8) < .8) d.out = 1;
   const node = doorNodes[d.name]; if (!node) return null;
   const dx = d.center[0] - d.hinge[0], dy = d.center[1] - d.hinge[1], l = Math.hypot(dx, dy) || 1;
   return { ...d, node, base: node.rotation.y, ux: dx / l, uy: dy / l, len: d.width, ang: 0, target: 0, vel: 0, manual: false, sign: 1, hits: [] };
@@ -334,7 +338,7 @@ function sfx(kind) {
 function sideOf(d, x, y) { return Math.sign(-(x - d.hinge[0]) * d.uy + (y - d.hinge[1]) * d.ux) || 1; }
 function openDoor(d, manual) {
   if (d.target !== 0) { if (manual) d.manual = true; return; }
-  d.sign = -sideOf(d, player.x, player.y); d.target = OPEN * d.sign; d.manual = !!manual; sfx('open');
+  d.sign = -sideOf(d, player.x, player.y); if (d.out) d.sign = d.out; d.target = OPEN * d.sign; d.manual = !!manual; sfx('open');
 }
 function closeDoor(d) { if (d.target === 0) return; d.target = 0; d.manual = false; d.closing = true; }
 function toggleDoor(d) { if (d.target === 0) openDoor(d, true); else closeDoor(d); }
@@ -364,21 +368,22 @@ function segPush(nx, ny, d) {
 }
 
 // ---------- player ----------
-const EYE = 1.62, RAD = 0.24, SPEED = 1.5;
+const EYE = 1.62, RAD = 0.2, SPEED = 1.5;
 const deg = (a) => a * Math.PI / 180;
 const player = { x: 3.95, y: -14.05, yaw: deg(-150.5), pitch: -0.04 };
 const PLACES = [
   { n: 'الاستقبال', p: [3.95, -14.05], yaw: -150.5 },
+  { n: 'صالة الانتظار', p: [4.1, -20.7], yaw: -40 },
   { n: 'الممر الزجاجي', p: [4.1, -13.2], yaw: 0 },
-  { n: 'المكاتب الزجاجية', p: [5.25, -5.14], yaw: -152.7 },
-  { n: 'مكاتب الواجهة', p: [8.68, -3.5], yaw: 16.4 },
-  { n: 'مكتب المدير A', p: [3.44, -17.76], yaw: 124.9 },
-  { n: 'مكتب المدير B', p: [3.44, -22.35], yaw: 115.1 },
+  { n: 'المكاتب الزجاجية', p: [5.3, -5.3], yaw: -122 },
+  { n: 'مكاتب الواجهة', p: [8.55, -3.25], yaw: 17 },
+  { n: 'مكتب المدير A', p: [3.05, -17.5], yaw: 125 },
+  { n: 'مكتب المدير B', p: [3.05, -22.1], yaw: 131 },
   { n: 'الممر الجنوبي', p: [4.25, -21.55], yaw: 180 },
-  { n: 'غرفة الاجتماعات', p: [12.4, -26.35], yaw: 180 },
+  { n: 'غرفة الاجتماعات', p: [11.2, -26.6], yaw: -161 },
   { n: 'دورة مياه الرجال', p: [10.55, -12.95], yaw: -95.6 },
-  { n: 'دورة مياه النساء', p: [9.0, -12.35], yaw: 45 },
-  { n: 'مكتب 22', p: [4.36, -30.8], yaw: 110.2 },
+  { n: 'دورة مياه النساء', p: [7.75, -12.05], yaw: -62 },
+  { n: 'مكتب 22', p: [4.1, -30.95], yaw: 118 },
 ];
 let fly = null;
 function goPlace(i, instant) {
