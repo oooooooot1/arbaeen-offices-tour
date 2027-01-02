@@ -64,7 +64,7 @@ const texLoader = new THREE.TextureLoader();
 const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
 // A single connection gets slow after ~10 MB, so on GitHub Pages the heavy files (model in 4 MB parts, lightmaps) are pulled from several
 // mirrors of the same repository at once: every mirror takes the next file from one queue, and leftovers are fetched twice (first one wins).
-const REV = '@local';
+const REV = '89a54c3437c55df3feb51b1d6f1f3cbb1be4829c';
 const MIRRORS = location.hostname.endsWith('.github.io') && !REV.startsWith('@')
   ? ['assets/', ...['cdn', 'fastly', 'gcore'].map(h => `https://${h}.jsdelivr.net/gh/oooooooot1/arbaeen-offices-tour@${REV}/assets/`)] : ['assets/'];
 function fetchAll(files, onBytes) {
