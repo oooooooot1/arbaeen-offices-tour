@@ -1,1 +1,0 @@
-[{"id": "dirB", "name": "مكتب المدير B", "p": [3.05, -23.15], "yaw": 105, "kind": "office", "menu": 5, "links": ["rec"]}, {"id": "w3", "name": "الممر الزجاجي", "p": [4.15, -12.1], "yaw": 0, "kind": "hall", "menu": 1, "links": ["rec"]}, {"id": "rec", "name": "الاستقبال", "p": [3.95, -14.4], "yaw": -150, "kind": "hall", "menu": 0, "links": ["dirB", "w3"]}]

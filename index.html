@@ -54,25 +54,16 @@
   #joy { position:absolute; left:26px; bottom:94px; width:118px; height:118px; border-radius:50%; background:rgba(10,10,10,.3); border:1px solid var(--line); display:none; pointer-events:auto; touch-action:none; }
   #joy i { position:absolute; left:50%; top:50%; width:48px; height:48px; margin:-24px 0 0 -24px; border-radius:50%; background:rgba(246,244,242,.6); }
   .touch #joy { display:block; } .touch .cross { display:none; } .touch #map { top:70px; width:104px; }
-  canvas#c { cursor:grab; } canvas#c.drag { cursor:grabbing; }
-  #marks { position:fixed; inset:0; z-index:5; overflow:hidden; pointer-events:none; }
-  #marks button { position:absolute; left:0; top:0; width:58px; height:58px; margin:-29px 0 0 -29px; border:0; background:none; cursor:pointer; pointer-events:auto; will-change:transform; }
-  #marks i { position:absolute; inset:7px; border-radius:50%; border:3px solid #fff; background:rgba(255,255,255,.22); box-shadow:0 2px 14px rgba(0,0,0,.45), inset 0 0 0 1px rgba(0,0,0,.18); transition:transform .18s ease, background .18s; }
-  #marks button:hover i { transform:scale(1.14); background:rgba(199,0,0,.75); }
-  #marks span { position:absolute; bottom:100%; left:50%; transform:translateX(-50%); font:600 13px 'Cairo',sans-serif; color:#fff; background:rgba(10,10,10,.66); padding:3px 10px; border-radius:8px; white-space:nowrap; opacity:0; transition:opacity .18s; }
-  #marks button:hover span, .touch #marks button span { opacity:1; }
-  #hq { position:absolute; top:max(70px, calc(env(safe-area-inset-top) + 56px)); right:14px; font-size:12px; color:var(--mute); padding:5px 11px; border-radius:9px; opacity:0; transition:opacity .4s; } #hq.on { opacity:1; }
   .credits { position:absolute; bottom:4px; right:10px; font-size:10px; color:rgba(255,255,255,.35); }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="marks"></div>
 <div id="loader"><div class="card">
   <img class="logo" src="assets/mw-logo.png" alt="MW">
   <div class="kicker">جولة افتراضية</div>
   <h1>مكاتب عمارة الأربعين</h1>
-  <div class="sub">تنقّل بين المكاتب وشوفها من كل جهة.<br>كل مشهد رندر حقيقي بدقة عالية.</div>
+  <div class="sub">تمشّى داخل المكاتب وافتح الأبواب بنفسك.<br>الإضاءة محسوبة بمحرك رندر حقيقي.</div>
   <div class="bar"><i id="bar"></i></div>
   <div class="pct" id="pct">يحمّل المشهد…</div>
   <button id="start">ابدأ الجولة</button>
@@ -86,12 +77,14 @@
     </div>
   </div>
   <div id="map" class="panel" title="الخريطة: اضغط مكان للانتقال"><canvas id="mapc"></canvas></div>
-  <div id="hq" class="panel">يحمّل الدقة العالية…</div>
+  <div class="cross" id="cross"></div>
+  <div id="doorTip" class="panel"></div>
   <div class="help panel" id="help"></div>
+  <div id="joy"><i></i></div>
   <div class="places panel" id="places"></div>
   <div class="credits">تصميم MW</div>
 </div>
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=12"></script>
 </body>
 </html>
