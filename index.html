@@ -57,6 +57,8 @@
   #joy { position:absolute; left:26px; bottom:94px; width:118px; height:118px; border-radius:50%; background:rgba(10,10,10,.3); border:1px solid var(--line); display:none; pointer-events:auto; touch-action:none; }
   #joy i { position:absolute; left:50%; top:50%; width:48px; height:48px; margin:-24px 0 0 -24px; border-radius:50%; background:rgba(246,244,242,.6); }
   .touch #joy { display:block; } .touch .cross { display:none; } .touch #map { top:70px; width:104px; }
+  /* phones: the picture gets the whole screen; only the counters, full screen and the walking stick stay */
+  .touch .brand, .touch #map, .touch #places, .touch .credits { display:none; } .touch #joy { bottom:max(34px, env(safe-area-inset-bottom)); } .touch .help { bottom:auto; top:74px; }
   .credits { position:absolute; bottom:4px; right:10px; font-size:10px; color:rgba(255,255,255,.35); }
 </style>
 </head>
@@ -90,6 +92,6 @@
   <div class="credits">تصميم MW</div>
 </div>
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
-<script type="module" src="app.js?v=18"></script>
+<script type="module" src="app.js?v=19"></script>
 </body>
 </html>
