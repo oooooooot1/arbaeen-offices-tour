@@ -6,8 +6,9 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { makePacker } from './bc7.js?v=2';
 
-const V = '?v=11';
+const V = '?v=12';
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('touch');
 const $ = (id) => document.getElementById(id);
@@ -16,13 +17,15 @@ const B = (x, y, z = 0) => new THREE.Vector3(x, z, -y);          // Blender -> t
 // ---------- renderer ----------
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-const PR = Math.min(devicePixelRatio, isTouch ? 1.6 : 2);
+const prMax = () => Math.min(devicePixelRatio, isTouch ? 1.6 : 2, Math.sqrt((isTouch ? 1.6e6 : 5.2e6) / (innerWidth * innerHeight)));
+let PR = Math.min(prMax(), Math.sqrt((isTouch ? 1.2e6 : 3e6) / (innerWidth * innerHeight)));
 renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.NoToneMapping;   // colours come from the design's own table (lut.bin) in the last pass
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
+const packer = isTouch ? null : makePacker(renderer);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(isTouch ? 74 : 70, innerWidth / innerHeight, 0.05, 250);
 camera.rotation.order = 'YXZ';
@@ -61,7 +64,7 @@ const texLoader = new THREE.TextureLoader();
 const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
 // A single connection gets slow after ~10 MB, so on GitHub Pages the heavy files (model in 4 MB parts, lightmaps) are pulled from several
 // mirrors of the same repository at once: every mirror takes the next file from one queue, and leftovers are fetched twice (first one wins).
-const REV = '89a54c3437c55df3feb51b1d6f1f3cbb1be4829c';
+const REV = '@local';
 const MIRRORS = location.hostname.endsWith('.github.io') && !REV.startsWith('@')
   ? ['assets/', ...['cdn', 'fastly', 'gcore'].map(h => `https://${h}.jsdelivr.net/gh/oooooooot1/arbaeen-offices-tour@${REV}/assets/`)] : ['assets/'];
 function fetchAll(files, onBytes) {
@@ -100,10 +103,17 @@ const [gltf, walkImg, lmTex, env0] = await Promise.all([
   loadImg(A('walk.png')),
   filesP.then((g) => Promise.all(LMF.map(async (f) => { // phones: smaller light pictures, a phone's memory cannot hold 22 pictures of 4096
     if (isTouch) { const b = await createImageBitmap(g[f], { imageOrientation: 'none', colorSpaceConversion: 'none', resizeWidth: 1536, resizeHeight: 1536, resizeQuality: 'high' }), t = new THREE.Texture(b); t.flipY = false; t.needsUpdate = true; return t; }
+    if (packer) { const b = await createImageBitmap(g[f], { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }), m = await packer.pack(b, 1); b.close(); if (m) return packer.texture(m, THREE.SRGBColorSpace); }
     const u = URL.createObjectURL(g[f]); return texLoader.loadAsync(u).finally(() => URL.revokeObjectURL(u)); }))),
   new Promise((res, rej) => rgbe.load(A('env_00.hdr'), (t) => { setProg('env', 1); res(t); }, undefined, rej)),
 ]);
 setProg('glb', 1);
+
+// materials' pictures: a quarter of the memory on the card
+if (packer) { const use = new Map(); gltf.scene.traverse(o => o.isMesh && [].concat(o.material).forEach(m => { for (const k in m) if (m[k] && m[k].isTexture) { if (!use.has(m[k])) use.set(m[k], []); use.get(m[k]).push([m, k]); } }));
+  const packed = new Map(); for (const [t, L] of use) { const im = t.image; if (!im || !im.width || t.isCompressedTexture) continue; const key = t.source.uuid + t.colorSpace; let m = packed.get(key); if (!m) { m = await packer.pack(im); if (!m) continue; packed.set(key, m); }
+    const c = packer.texture(m, t.colorSpace); for (const k of ['wrapS', 'wrapT', 'channel', 'rotation']) c[k] = t[k]; c.repeat.copy(t.repeat); c.offset.copy(t.offset); c.center.copy(t.center); c.flipY = false; c.name = t.name; for (const [m2, k] of L) m2[k] = c; }
+  for (const t of use.keys()) if (packed.has(t.source.uuid + t.colorSpace) && t.image && t.image.close) t.image.close(); }
 
 // ---------- environment probes (Cycles panoramas at a few spots) ----------
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -197,25 +207,27 @@ const lodJ = await fetch(A('lods.json')).then(r => r.ok ? r.json() : null).catch
 const lodIx = (g) => { const e = lodJ && lodJ[gIx.get(g)]; return e ? [0, 1].map(k => e[k * 2 + 1] ? new THREE.BufferAttribute(new Uint32Array(lodB, e[k * 2] * 4, e[k * 2 + 1]), 1) : null) : [null, null]; }, lodC = new Map();
 const pieces = [];   // everything that may be skipped or drawn lighter: {o, c: centre, r: radius of the area, s: size of one piece, g: [near, far, farther]}
 async function lods() {
-  const { MeshoptSimplifier: S } = await import('https://cdn.jsdelivr.net/npm/meshoptimizer@0.21.0/meshopt_simplifier.module.js'); await S.ready; const head = [], out = []; let off = 0;
+  const { MeshoptSimplifier: S } = await import('https://cdn.jsdelivr.net/npm/meshoptimizer@0.25.0/meshopt_simplifier.module.js'); await S.ready; S.useExperimentalFeatures = true; const head = [], out = []; let off = 0;
   for (const g of geos) {
     const e = [0, 0, 0, 0], n = g.index ? g.index.count : 0, P = g.attributes.position; head.push(e); if (n < 1500) continue;
     const xyz = new Float32Array(P.count * 3); for (let i = 0; i < P.count; i++) { xyz[i * 3] = P.getX(i); xyz[i * 3 + 1] = P.getY(i); xyz[i * 3 + 2] = P.getZ(i); }
     const first = new Map(), weld = new Uint32Array(n); for (let i = 0; i < n; i++) { const v = g.index.getX(i), h = xyz[v * 3] + ',' + xyz[v * 3 + 1] + ',' + xyz[v * 3 + 2]; if (!first.has(h)) first.set(h, v); weld[i] = first.get(h); }
-    [[.14, .012], [.02, .08]].forEach(([k, err], j) => { const [ix] = S.simplify(j ? weld : new Uint32Array(g.index.array), xyz, 3, Math.max(300, Math.floor(n * k / 3) * 3), err, []); if (ix.length < n * .8) { e[j * 2] = off; e[j * 2 + 1] = ix.length; off += ix.length; out.push(ix); } });
+    const ids = new Uint32Array(g.index.array), T = (k, lo) => Math.max(lo, Math.floor(n * k / 3) * 3), put = (j, ix) => { if (ix.length && ix.length < n * .8) { e[j * 2] = off; e[j * 2 + 1] = ix.length; off += ix.length; out.push(ix); } };
+    let [a] = S.simplify(ids, xyz, 3, T(.14, 300), .012, []); if (a.length > n * .3) [a] = S.simplify(ids, xyz, 3, T(.14, 300), .03, []); put(0, a);
+    let [b] = S.simplify(weld, xyz, 3, T(.03, 450), .08, []); if (b.length > Math.max(n * .05, 1500)) [b] = S.simplifySloppy(weld, xyz, 3, null, T(.045, 1200), 1); if (b.length < a.length) put(1, b); else if (a.length < n * .8) { e[2] = e[0]; e[3] = e[1]; }
   }
   const u8 = new Uint8Array(await new Blob(out).arrayBuffer()); let z = ''; for (let k = 0; k < u8.length; k += 32768) z += String.fromCharCode(...u8.subarray(k, k + 32768)); return [JSON.stringify(head), btoa(z)];
 }
 const vC = new THREE.Vector3();
 function choose(eye, small, far, near = 1) { // which pieces are worth drawing from here
-  for (const q of pieces) { const d = Math.max(.01, vC.copy(q.c).sub(eye).length() - q.r); const v = d < far && q.s / d > small; q.o.visible = v; if (v && q.g) { const k = d < q.near * near ? 0 : d < q.near * 2.4 * near ? 1 : 2; if (q.o.geometry !== q.g[k]) q.o.geometry = q.g[k]; } }
+  for (const q of pieces) { const d = Math.max(.01, vC.copy(q.c).sub(eye).length() - q.r); const v = d < far && q.s / d > small; q.o.visible = v; if (v && q.g) { const k = d < q.near * near ? 0 : d < q.near * 4 * near ? 1 : 2; if (q.o.geometry !== q.g[k]) q.o.geometry = q.g[k]; } }
 }
 for (const { g, m, L } of inst.values()) { // repeated furniture: one draw per shape and area, full detail
   const q = new THREE.BufferGeometry(); q.index = g.index; for (const k in g.attributes) q.setAttribute(k, g.attributes[k]); q.boundingBox = g.boundingBox; q.boundingSphere = g.boundingSphere;
   q.setAttribute('aLi', new THREE.InstancedBufferAttribute(new Float32Array(L.map(l => l[1])), 1)); q.setAttribute('aLo', new THREE.InstancedBufferAttribute(new Float32Array(L.flatMap(l => l[2])), 3)); q.setAttribute('aHi', new THREE.InstancedBufferAttribute(new Float32Array(L.flatMap(l => l[3])), 3));
   const I = new THREE.InstancedMesh(q, prep(m, 'lat'), L.length); L.forEach((l, i) => I.setMatrixAt(i, l[0])); I.computeBoundingSphere(); if (I.material.userData.g) I.renderOrder = 2; scene.add(I);
   if (!lodC.has(g)) lodC.set(g, lodIx(g)); const G = [q]; for (const ix of lodC.get(g)) { if (!ix) { G.push(G[G.length - 1]); continue; } const w = new THREE.BufferGeometry(); w.index = ix; for (const k in q.attributes) w.setAttribute(k, q.attributes[k]); w.boundingBox = q.boundingBox; w.boundingSphere = q.boundingSphere; G.push(w); }
-  if (!g.boundingSphere) g.computeBoundingSphere(); const s = g.boundingSphere.radius * L[0][0].getMaxScaleOnAxis(); pieces.push({ o: I, c: I.boundingSphere.center.clone(), r: I.boundingSphere.radius, s, g: G, near: isTouch ? 3 : 5 });
+  if (!g.boundingSphere) g.computeBoundingSphere(); const s = g.boundingSphere.radius * L[0][0].getMaxScaleOnAxis(); pieces.push({ o: I, c: I.boundingSphere.center.clone(), r: I.boundingSphere.radius, s, g: G, near: isTouch ? 2.4 : 3.2 });
 }
 root.updateMatrixWorld(true); root.traverse((o) => { if (!o.isMesh) return; let p = o, n = ''; while (p) { if (/^(CELL|PROP|GLASS|DOOR)_/.test(p.name)) { n = p.name; break; } p = p.parent; } if (!/^PROP/.test(n)) return; if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere(); const b = o.geometry.boundingSphere.clone().applyMatrix4(o.matrixWorld); pieces.push({ o, c: b.center, r: b.radius, s: b.radius }); });
 scene.add(root);
@@ -227,9 +239,9 @@ function mirror() {
   const look = new THREE.Matrix4().lookAt(p, t, u.reflect(new THREE.Vector3(0, 1, 0)).negate().multiplyScalar(-1)); look.setPosition(p); rCam.matrixWorld.copy(look); rCam.matrixWorldInverse.copy(look).invert(); rCam.projectionMatrix.copy(camera.projectionMatrix);
   const pl = new THREE.Plane(new THREE.Vector3(0, 1, 0), -fy).applyMatrix4(rCam.matrixWorldInverse), c = new THREE.Vector4(pl.normal.x, pl.normal.y, pl.normal.z, pl.constant), P = rCam.projectionMatrix.elements;
   const q = new THREE.Vector4((Math.sign(c.x) + P[8]) / P[0], (Math.sign(c.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]); c.multiplyScalar(2 / c.dot(q)); P[2] = c.x; P[6] = c.y; P[10] = c.z + 1; P[14] = c.w; rCam.projectionMatrixInverse.copy(rCam.projectionMatrix).invert();
-  choose(camera.position, .035, isTouch ? 6 : 10, .25); floors.forEach(f => f.visible = false); U.rOn.value = 0; const old = renderer.getRenderTarget(); renderer.setRenderTarget(rRT); renderer.clear(); renderer.render(scene, rCam); renderer.setRenderTarget(old); floors.forEach(f => f.visible = true); U.rOn.value = 1; choose(camera.position, isTouch ? .009 : .0045, 60);
+  choose(camera.position, .035, isTouch ? 6 : 10, .25); floors.forEach(f => f.visible = false); U.rOn.value = 0; const old = renderer.getRenderTarget(); renderer.setRenderTarget(rRT); renderer.clear(); renderer.render(scene, rCam); renderer.setRenderTarget(old); floors.forEach(f => f.visible = true); U.rOn.value = 1; choose(camera.position, isTouch ? .009 : .006, 60);
 }
-function sizeMirror() { const k = isTouch ? .35 : .6; rRT.setSize(Math.round(innerWidth * PR * k), Math.round(innerHeight * PR * k)); U.rSize.value.set(innerWidth * PR, innerHeight * PR); } sizeMirror();
+function sizeMirror() { const k = isTouch ? .35 : .45; rRT.setSize(Math.round(innerWidth * PR * k), Math.round(innerHeight * PR * k)); U.rSize.value.set(innerWidth * PR, innerHeight * PR); } sizeMirror();
 
 // sky seen through the windows
 const skyCfg = await fetch(A('sky.json')).then(r => r.json()).catch(() => ({ rot: 0, gain: 1.0 }));
@@ -248,7 +260,7 @@ const skyIn = (skyTex) => {
         gl_FragColor = vec4(pow(textureLod(map, vec2(u, v), 0.).rgb, vec3(2.2)) * 4. * gain, 1.0);
       }`
   }));
-  sky.position.copy(B(7, -17, 1.5)); sky.renderOrder = -1; scene.add(sky);
+  sky.position.copy(B(7, -17, 1.5)); sky.renderOrder = -1; scene.add(sky); sky.updateMatrixWorld(true);
 };
 scene.background = new THREE.Color(.5, .62, .74);   // daylight until the view itself has arrived
 (function loadSky(n) { texLoader.load(A('sky.webp') + (n ? '&t=' + n : ''), skyIn, undefined, () => { if (n < 8) setTimeout(() => loadSky(n + 1), 800 * (n + 1)); }); })(0);
@@ -265,25 +277,33 @@ function roomOf() {
   probesJ.forEach((q, i) => { const b = q.b, inside = x > b[0] - .02 && x < b[2] + .02 && y > b[1] - .02 && y < b[3] + .02, d = (q.p[0] - x) ** 2 + (q.p[1] - y) ** 2 + (inside ? Math.max(0, (b[2] - b[0]) * (b[3] - b[1]) - 20) * .01 : 1e4); if (d < bd) { bd = d; bi = i; } });
   return bi;
 }
-const KEEP = 3, got = new Map();   // rooms in memory, newest last
+const KEEP = packer ? 9 : 3, got = new Map();   // rooms in memory, newest last
 const unpack = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: null } }, vertexShader: 'varying vec2 v; void main(){ v = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform sampler2D t; varying vec2 v; void main(){ gl_FragColor = vec4(pow(texture2D(t, v).rgb, vec3(2.2)) * 16., 1.); }' });
 const quadS = new THREE.Scene(), quadC = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), quadM = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), unpack); quadM.frustumCulled = false; quadS.add(quadM);
 const drawTo = (mat, rtg) => { quadM.material = mat; const o = renderer.getRenderTarget(); renderer.setRenderTarget(rtg); renderer.render(quadS, quadC); renderer.setRenderTarget(o); };
+let packing = Promise.resolve();
 function load(i) {
-  if (got.has(i) || !probesJ[i].hi) return; const e = { t: null, map: null }; got.set(i, e);
-  fetch(A(probesJ[i].hi)).then(r => r.blob()).then(b => createImageBitmap(b, { imageOrientation: 'flipY', colorSpaceConversion: 'none', ...(isTouch ? { resizeWidth: 2048, resizeHeight: 1024 } : {}) })).then(bm => {
-    if (got.get(i) !== e) return bm.close();
-    const t = new THREE.Texture(bm); t.flipY = false; t.colorSpace = THREE.NoColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 4; t.needsUpdate = true; t.onUpdate = () => { bm.close(); t.onUpdate = null; };
-    const rtg = new THREE.WebGLRenderTarget(1024, 512, { type: THREE.HalfFloatType, depthBuffer: false }); unpack.uniforms.t.value = t; drawTo(unpack, rtg);
-    rtg.texture.mapping = THREE.EquirectangularReflectionMapping; e.map = pmrem.fromEquirectangular(rtg.texture); rtg.dispose(); e.t = t; if (room === i) setRoom(i, true);
-  }).catch(() => got.delete(i));
+  if (i < 0 || got.has(i) || !probesJ[i].hi) return; const e = { t: null, map: null }; got.set(i, e);
+  const bitmap = () => fetch(A(probesJ[i].hi)).then(r => { if (!r.ok) throw new Error('env ' + r.status); return r.blob(); }).then(b => createImageBitmap(b, { imageOrientation: 'flipY', colorSpaceConversion: 'none', ...(isTouch ? { resizeWidth: 2048, resizeHeight: 1024 } : {}) }));
+  (packer ? packer.aside(A(probesJ[i].hi)) : Promise.resolve(null)).then(async (mips) => [mips, mips ? null : await bitmap()]).then(([mips, bm]) => packing = packing.then(async () => { // one at a time, so walking never waits for it
+    if (got.get(i) !== e) return bm && bm.close(); let t;
+    if (mips) t = packer.texture(mips, THREE.NoColorSpace); else { t = new THREE.Texture(bm); t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true; t.onUpdate = () => { bm.close(); t.onUpdate = null; }; }
+    t.flipY = false; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 4; renderer.initTexture(t); await new Promise(requestAnimationFrame);
+    const rtg = new THREE.WebGLRenderTarget(1024, 512, { type: THREE.HalfFloatType, depthBuffer: false }); unpack.uniforms.t.value = t; drawTo(unpack, rtg); await new Promise(requestAnimationFrame);
+    rtg.texture.mapping = THREE.EquirectangularReflectionMapping; e.map = pmrem.fromEquirectangular(rtg.texture); rtg.dispose(); e.t = t; if (room === i) setRoom(i, true); dirty = true;
+  })).catch((x) => { console.warn(x); got.delete(i); });
 }
+function ahead() { // the next rooms arrive before the visitor does
+  if (!packer || [...got.values()].some(e => !e.t)) return; const q = probesJ.map((r, i) => [Math.hypot(r.p[0] - player.x, r.p[1] - player.y), i]).sort((a, b) => a[0] - b[0]).slice(0, 5).find(r => !got.has(r[1])); if (q) { load(q[1]); trim(); }
+}
+function trim() { for (const [k, q] of got) { if (got.size <= KEEP) break; if (k === room || !q.t) continue; got.delete(k); q.t.dispose(); q.map.dispose(); } }
+let dirty = false;
 let room = -1;
 function setRoom(i, again) {
   if (i === room && !again) return; room = i; load(i); const e = got.get(i); if (e) { got.delete(i); got.set(i, e); }
   if (!e || !e.t) { U.eqOn.value = 0; return; }   // still arriving: the previous soft reflection stays
   U.eq.value = e.t; U.eqOn.value = 1; setEnv(e.map.texture); const p = probesJ[i].p, b = boxOf(i); U.pP.value.set(p[0], 1.4, -p[1]); U.bMin.value.set(b[0], 0, -b[3]); U.bMax.value.set(b[2], b[4] || 2.75, -b[1]);
-  for (const [k, q] of got) { if (got.size <= KEEP) break; if (k === i) continue; got.delete(k); if (q.t) { q.t.dispose(); q.map.dispose(); } }
+  trim();
 }
 // makes a room's surrounding picture from the finished model itself (used once, by the build tools)
 async function capture(i, W = 4096) {
@@ -316,45 +336,39 @@ const doors = doorsJ.map((d) => {
 doors.forEach(d => d.node.traverse(o => { if (o.isMesh) { o.userData.door = d; d.hits.push(o); } }));
 const doorMeshes = doors.flatMap(d => d.hits);
 
-// synthesized door sounds (no files): soft swing + latch
-let actx = null;
-function sfx(kind) {
-  try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    const t = actx.currentTime, len = kind === 'open' ? 0.7 : 0.45;
-    const buf = actx.createBuffer(1, actx.sampleRate * len, actx.sampleRate), ch = buf.getChannelData(0);
-    for (let i = 0; i < ch.length; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ch.length, 2.5);
-    const src = actx.createBufferSource(); src.buffer = buf;
-    const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = kind === 'open' ? 520 : 900; f.Q.value = 0.8;
-    const g = actx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.07, t + 0.05); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
-    src.connect(f).connect(g).connect(actx.destination); src.start(t);
-    if (kind === 'close') { // latch click
-      const o = actx.createOscillator(), og = actx.createGain(); o.frequency.value = 1900; o.type = 'square';
-      og.gain.setValueAtTime(0.0001, t + 0.36); og.gain.exponentialRampToValueAtTime(0.05, t + 0.365); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
-      o.connect(og).connect(actx.destination); o.start(t + 0.35); o.stop(t + 0.45);
-    }
-  } catch (e) {}
+// (kept as text, because download managers grab sound files off the page)
+// real recordings in one file: eight steps on a hard floor, a door opening, a door closing
+const CUTS = { step: [[0, .42], [.5, .42], [1, .42], [1.5, .42], [2, .42], [2.5, .42], [3, .42], [3.5, .34]], open: [[3.921, .938]], close: [[4.939, .5]] };
+let actx = null, snd = null, lastStep = -1, soundsOn = true; const played = { step: 0, open: 0, close: 0 };
+const sndB = fetch(A('snd.json')).then(r => r.json()).then(j => Uint8Array.from(atob(j.b), c => c.charCodeAt(0)).buffer).catch(() => null);
+function soundOn() { if (actx) return; try { actx = new (window.AudioContext || window.webkitAudioContext)(); sndB.then(b => b && actx.decodeAudioData(b)).then(b => { snd = b; }).catch(() => {}); } catch (e) {} }
+function sfx(kind, vol = 1) {
+  if (!snd || !soundsOn) return; if (actx.state === 'suspended') actx.resume(); const L = CUTS[kind]; let k = Math.floor(Math.random() * L.length); if (kind === 'step') { if (k === lastStep) k = (k + 1) % L.length; lastStep = k; }
+  const a = actx.createBufferSource(), g = actx.createGain(); a.buffer = snd; a.playbackRate.value = kind === 'step' ? .95 + Math.random() * .1 : 1; g.gain.value = vol * (kind === 'step' ? .42 + Math.random() * .1 : .5); a.connect(g).connect(actx.destination); a.start(0, L[k][0], L[k][1]); played[kind]++;
 }
 function sideOf(d, x, y) { return Math.sign(-(x - d.hinge[0]) * d.uy + (y - d.hinge[1]) * d.ux) || 1; }
 function openDoor(d, manual) {
   if (d.target !== 0) { if (manual) d.manual = true; return; }
-  d.sign = -sideOf(d, player.x, player.y); if (d.out) d.sign = d.out; d.target = OPEN * d.sign; d.manual = !!manual; sfx('open');
+  d.sign = -sideOf(d, player.x, player.y); if (d.out) d.sign = d.out; d.target = OPEN * d.sign; d.manual = !!manual; if (started) sfx('open', near(d));
 }
+const near = (d) => 1 / (1 + .12 * Math.hypot(player.x - d.center[0], player.y - d.center[1]) ** 2);
 function closeDoor(d) { if (d.target === 0) return; d.target = 0; d.manual = false; d.closing = true; }
 function toggleDoor(d) { if (d.target === 0) openDoor(d, true); else closeDoor(d); }
 function leaf(d) { const a = d.ang, c = Math.cos(a), s = Math.sin(a); return [d.ux * c - d.uy * s, d.ux * s + d.uy * c]; }
+function toward(d) { // walking at this door, not past it
+  const v = Math.hypot(vel.x, vel.y); if (v < .2) return false; const x = d.center[0] - player.x, y = d.center[1] - player.y, a = (x * vel.x + y * vel.y) / v; return a > 0 && Math.abs(x * vel.y - y * vel.x) / v < d.len / 2 + .1; }
 function updateDoors(dt) {
   for (const d of doors) {
     const dist = Math.hypot(player.x - d.center[0], player.y - d.center[1]);
     if (!d.manual) {
-      if (dist < 1.35 && d.target === 0 && moving) openDoor(d, false);
+      if (dist < 1.35 && d.target === 0 && moving && toward(d)) openDoor(d, false);
       else if (dist > 2.6 && d.target !== 0) closeDoor(d);
     }
     // critically damped spring
     const k = 38, c = 2 * Math.sqrt(k);
     d.vel += (k * (d.target - d.ang) - c * d.vel) * dt; d.ang += d.vel * dt;
-    if (d.closing && Math.abs(d.ang) < 0.03) { d.closing = false; sfx('close'); }
-    d.node.rotation.y = d.ang;
+    if (d.closing && Math.abs(d.ang) < 0.03) { d.closing = false; if (started) sfx('close', near(d)); }
+    if (d.node.rotation.y !== d.ang) { d.node.rotation.y = d.ang; d.node.updateMatrixWorld(true); }
   }
 }
 function segPush(nx, ny, d) {
@@ -368,7 +382,7 @@ function segPush(nx, ny, d) {
 }
 
 // ---------- player ----------
-const EYE = 1.62, RAD = 0.2, SPEED = 1.5;
+const EYE = 1.62, RAD = 0.2, SPEED = 1.9;
 const deg = (a) => a * Math.PI / 180;
 const player = { x: 3.95, y: -14.05, yaw: deg(-150.5), pitch: -0.04 };
 const PLACES = [
@@ -444,12 +458,13 @@ $('map').addEventListener('click', (e) => {
 // ---------- input ----------
 const keys = {};
 addEventListener('keydown', (e) => { keys[e.code] = true; if (e.code === 'KeyF' || e.code === 'Space') { const d = aimedDoor(); if (d) toggleDoor(d); } });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 addEventListener('keyup', (e) => { keys[e.code] = false; });
 let locked = false, started = false;
 const lockPointer = () => { try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {} };
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; });
 document.addEventListener('mousemove', (e) => {
-  if (!locked) return;
+  if (!locked || Math.abs(e.movementX) > 400 || Math.abs(e.movementY) > 400) return;
   player.yaw -= e.movementX * 0.0022; player.pitch -= e.movementY * 0.0022; clampPitch(); fly = null;
 });
 const ray = new THREE.Raycaster(); ray.far = 3.2;
@@ -493,6 +508,11 @@ $('fs').onclick = () => { const d = document; if (!d.fullscreenElement) d.docume
 // ---------- start ----------
 $('pct').textContent = 'يجهّز الإضاءة…';
 renderer.compile(scene, camera);
+{ const w = new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType }), cul = [], old = pieces.map(q => [q.o.visible, q.o.geometry]), cam = camera.clone(); cam.position.set(0, 400, 0); cam.updateMatrixWorld();
+  scene.traverse(o => { if (o.isMesh) { cul.push([o, o.frustumCulled]); o.frustumCulled = false; } }); renderer.setRenderTarget(w);
+  for (let k = 0; k < 3; k++) { for (const q of pieces) { q.o.visible = true; if (q.g) q.o.geometry = q.g[k]; } renderer.render(scene, cam); await new Promise(r => setTimeout(r)); }
+  renderer.setRenderTarget(null); cul.forEach(([o, c]) => { o.frustumCulled = c; }); pieces.forEach((q, i) => { [q.o.visible, q.o.geometry] = old[i]; }); w.dispose(); }
+scene.updateMatrixWorld(true); scene.matrixWorldAutoUpdate = false;   // the building stands still; only a door that moves is placed again
 $('pct').textContent = 'جاهز ✓';
 $('hint').innerHTML = isTouch ? 'الدائرة يسار للمشي · اسحب الشاشة للالتفات<br>الأبواب تنفتح لما تقرّب، أو المسها لتفتحها وتسكّرها'
   : 'W A S D أو الأسهم للمشي · الماوس للالتفات · Shift للإسراع<br>الأبواب تنفتح لما تقرّب، أو اضغطها (أو F) لتفتحها وتسكّرها';
@@ -501,15 +521,34 @@ $('start').classList.add('ready');
 $('start').onclick = () => {
   started = true; $('loader').classList.add('hide'); $('hud').classList.add('on');
   if (!isTouch) lockPointer();
-  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+  soundOn(); countVisit();
   setTimeout(() => { $('help').style.opacity = '0'; }, 8000);
 };
 
 // ---------- loop ----------
 const clock = new THREE.Clock(); let bob = 0, lastRoom = '', moving = false, aimT = 0;
-let lastSig = '', still = 0, drawn = 0;
+let lastSig = '', still = 0, drawn = 0; const vel = { x: 0, y: 0 }; let walked = 0, steps = 0, amp = 0, mapT = 0, aheadT = 0;
+// the picture's size follows what the card manages: a little smaller when frames are late, back up when there is room
+let pS = [], pL = 0, good = 0, hold = 0; const hz = { v: 60 }; const auto = !/[?&]fixed/.test(location.search);
+function setPR(v) { PR = v; renderer.setPixelRatio(PR); composer.setPixelRatio(PR); sizeMirror(); }
+function pace(now) {
+  const d = now - pL; pL = now; if (!auto || !started || d > 250) { pS = []; return; } pS.push(d); if (pS.length < 45) return; const ms = pS.sort((a, b) => a - b)[27]; pS = []; if (now < hold) return;   // the usual frame counts, a single late one does not
+  const lo = Math.min(1.1, prMax()), goal = 1000 / Math.min(hz.v, 72);
+  if (ms > goal * 1.18 && PR > lo) { setPR(Math.max(lo, PR * Math.max(.72, Math.sqrt(goal * 1.05 / ms)))); good = 0; hold = now + 500; }
+  else if (ms < goal * 1.06 && PR < prMax() && ++good > 8 && now > up) { setPR(Math.min(prMax(), PR * 1.1)); good = 0; hold = now + 500; up = now + 15000; }
+}
+let up = 0, fN = 0, fT = 0;
+function count(now, busy) { // frames a second, and the screen's own rate
+  fN++; if (now - fT < 500) return; const v = Math.round(fN * 1000 / (now - fT)); fN = 0; fT = now; if (!document.hidden && v > hz.v - 1) hz.v = Math.min(v, 240); $('fps').textContent = v; $('fpsBox').dataset.k = v >= 50 ? 'g' : v >= 30 ? 'm' : 'b'; }
+// how many people have opened the tour: a free public counter, one number, nothing about the visitor is sent; each browser counts once
+const CNT = 'https://abacus.jasoncameron.dev/', CKEY = 'arbaeen-offices-tour/visitors';
+async function countVisit() {
+  const show = (v) => { if (v > 0) { $('seen').textContent = v.toLocaleString('en'); $('seenBox').hidden = false; } };
+  try { const real = location.hostname.endsWith('.github.io') && !/[?&]test/.test(location.search); let first = false; try { first = !localStorage.getItem('tourSeen'); } catch (e) {}
+    const r = await fetch(CNT + (real && first ? 'hit/' : 'get/') + CKEY, { referrerPolicy: 'no-referrer', credentials: 'omit' }); const j = await r.json(); if (r.ok) { if (real && first) try { localStorage.setItem('tourSeen', '1'); } catch (e) {} show(j.value); } } catch (e) {}
+}
 function tick() {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const dt = Math.min(clock.getDelta(), 0.1);
   moving = false;
   if (started) {
     let f = 0, s = 0;
@@ -518,14 +557,15 @@ function tick() {
     if (keys.KeyQ) player.yaw += 1.6 * dt; if (keys.KeyE) player.yaw -= 1.6 * dt;
     f -= stick.y; s += stick.x;
     const run = keys.ShiftLeft || keys.ShiftRight ? 1.8 : 1;
-    if (f || s) {
-      fly = null; moving = true;
-      const l = Math.max(1, Math.hypot(f, s)); f /= l; s /= l;
-      const fx = -Math.sin(player.yaw), fy = Math.cos(player.yaw), rx = Math.cos(player.yaw), ry = Math.sin(player.yaw);
-      const sp = SPEED * run * dt;
-      [player.x, player.y] = move(player.x, player.y, player.x + (fx * f + rx * s) * sp, player.y + (fy * f + ry * s) * sp);
-      bob += dt * 7 * run;
-    }
+    // walking starts and stops softly instead of switching on and off
+    { const l = Math.max(1, Math.hypot(f, s)); f /= l; s /= l; if (f || s) fly = null;
+      const fx = -Math.sin(player.yaw), fy = Math.cos(player.yaw), rx = Math.cos(player.yaw), ry = Math.sin(player.yaw), sp = SPEED * run, k = 1 - Math.exp(-dt * (f || s ? 11 : 14));
+      vel.x += ((fx * f + rx * s) * sp - vel.x) * k; vel.y += ((fy * f + ry * s) * sp - vel.y) * k; const v = Math.hypot(vel.x, vel.y);
+      if (v < .02 || fly) vel.x = vel.y = 0; else { moving = true; const x0 = player.x, y0 = player.y, n = Math.ceil(v * dt / .06);
+        for (let q = 0; q < n; q++) [player.x, player.y] = move(player.x, player.y, player.x + vel.x * dt / n, player.y + vel.y * dt / n);
+        const went = Math.hypot(player.x - x0, player.y - y0), stride = run > 1 ? 1.05 : .74; walked += went / stride; bob = walked * Math.PI * 2; amp += (Math.min(1, went / dt / SPEED) - amp) * k;
+        if (Math.floor(walked + .25) > steps) { steps = Math.floor(walked + .25); sfx('step', run > 1 ? 1.2 : 1); } }
+      if (!moving) amp *= 1 - k; }
     if (fly) {
       moving = true;
       fly.t = Math.min(1, fly.t + dt / 1.6); const e = fly.t < .5 ? 4 * fly.t ** 3 : 1 - (-2 * fly.t + 2) ** 3 / 2;
@@ -539,7 +579,7 @@ function tick() {
     setRoom(roomOf());
   }
   updateDoors(dt);
-  camera.position.copy(B(player.x, player.y, EYE + Math.sin(bob) * 0.01));
+  camera.position.copy(B(player.x, player.y, EYE - Math.cos(bob) * 0.012 * amp));
   camera.rotation.set(player.pitch, player.yaw, 0);
   if (started && (aimT += dt) > 0.12) {
     aimT = 0; const d = aimedDoor();
@@ -549,18 +589,21 @@ function tick() {
   }
   // nothing moved: leave the graphics card alone (one frame a second, for pictures that arrive late)
   let sig = player.x + '|' + player.y + '|' + camera.position.y + '|' + player.yaw + '|' + player.pitch + '|' + room + '|' + U.eqOn.value + '|' + innerWidth + '|' + innerHeight + '|' + started; for (const d of doors) sig += d.ang.toFixed(4);
-  if (sig !== lastSig) { lastSig = sig; still = 0; } else still++;
-  if (still < 12 || performance.now() - drawn > 1000) { drawn = performance.now(); mirror(); composer.render(); if (started) drawMap(); }
+  if (sig !== lastSig || dirty) { dirty = false; lastSig = sig; still = 0; } else still++;
+  const now = performance.now(), draw = still < 12 || now - drawn > 1000;
+  if (draw) { drawn = now; pace(now); mirror(); composer.render(); if (started && now - mapT > 60) { mapT = now; drawMap(); } }
+  if (started && now - aheadT > 700) { aheadT = now; ahead(); }
+  count(now, still < 12);
   requestAnimationFrame(tick);
 }
 tick();
-window.tour = { capture, lods, choose, pieces, rooms: probesJ,
+window.tour = { bloom, rt, composer, setPR, get snd() { return [!!snd, actx && actx.state, started]; }, capture, lods, choose, pieces, rooms: probesJ,
   info: () => renderer.info.render, mirror, renderer, scene, camera, U,
   go: (i) => { goPlace(i, true); fly = null; camera.position.copy(B(player.x, player.y, EYE)); camera.rotation.set(player.pitch, player.yaw, 0); setRoom(roomOf()); mirror(); composer.render(); return PLACES[i].n; },
   at: (x, y, yawDeg, pitch = -0.04) => { Object.assign(player, { x, y, yaw: deg(yawDeg), pitch }); fly = null; camera.position.copy(B(x, y, EYE)); camera.rotation.set(player.pitch, player.yaw, 0); setRoom(roomOf()); mirror(); composer.render(); },
-  door: (i) => { toggleDoor(doors[i]); return doors[i].name; }, doors, player,
+  played, moveKeys: keys, get pr() { return PR; }, set sound(v) { soundsOn = v; }, door: (i) => { toggleDoor(doors[i]); return doors[i].name; }, doors, player,
 };
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); sizeMirror();
+  PR = Math.min(PR, prMax()); renderer.setPixelRatio(PR); composer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); sizeMirror(); dirty = true;
 });
